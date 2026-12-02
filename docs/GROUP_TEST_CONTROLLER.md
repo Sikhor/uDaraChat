@@ -47,16 +47,20 @@ At the `group-test>` prompt, enter one of:
 scenario bots
 scenario unreal
 scenario unreal-led
-scenario performance
+scenario performance [seconds]
 ```
 
-- `performance`: each running bot sends one game-themed message per second, cycling
-  through a tell to `--unreal-character`, the World channel, and the Dungeon zone.
-  Bots start on staggered message types. The controller prompt remains available;
-  `reset`, another scenario, or quitting stops the traffic. Disconnected bots are
-  skipped and reconnected bots resume automatically. The `--delay` option does not
-  affect this cadence. In Unreal, display World and enter Dungeon to receive zone
-  messages. Existing groups are preserved when performance starts.
+- `performance [seconds]`: each running bot sends one game-themed message every
+  specified number of seconds, defaulting to one second. For example,
+  `scenario performance 60` sends one message per bot per minute. Each bot gets a
+  randomized offset within the interval when the scenario starts, spreading out
+  the sends while keeping the same interval for each bot. Messages cycle through
+  a tell to `--unreal-character`, the World channel, and the Dungeon zone.
+  The controller prompt remains available. `reset`, another scenario, or quitting
+  stops the traffic. Disconnected bots are skipped and reconnected bots resume
+  automatically. The `--delay` option does not affect this cadence. In Unreal,
+  display World and enter Dungeon to receive zone messages. Existing groups are
+  preserved when performance starts.
 - `bots`: all running bots leave their previous groups, then TestBot01 invites
   TestBot02–06. Bots automatically accept invitations. This fills the six-member
   group. Unreal is outside it and should not receive its private roster updates.

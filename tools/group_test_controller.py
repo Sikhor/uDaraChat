@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import random
 import shlex
 import signal
 import subprocess
@@ -211,7 +212,7 @@ class Controller:
             self.performance_thread.join()
             self.performance_thread = None
 
-    def performance_tick(self, tick):
+    def performance_tick(self, index, tick):
         messages = (
             "{name} scouts ahead: dragon tracks by the old watchtower. Bring fire resistance!",
             "{name} calls for adventurers! The moonlit citadel awaits; healers get first pick of potions!",
@@ -220,41 +221,57 @@ class Controller:
             "{name} announces a rare spawn in the enchanted forest. Ready your bows and save some loot!",
             "{name} hears the dungeon guardian waking. Mana full, torches lit, onward to glory!",
         )
-        for index, name in enumerate(self.names):
-            if self.performance_stop.is_set():
-                return
-            proc = self.processes.get(name)
-            if proc is None or proc.poll() is not None:
-                continue
-            route = (tick + index) % 3
-            text = messages[(tick + index) % len(messages)].format(name=name)
-            command = (f'tell {self.args.unreal_character} ' if route == 0 else
-                       'world ' if route == 1 else 'zone Dungeon ')
-            try:
-                self.send(name, command + text, paced=False)
-            except (OSError, ValueError) as error:
-                print(f'Performance send failed for {name}: {error}', flush=True)
+        name = self.names[index]
+        proc = self.processes.get(name)
+        if self.performance_stop.is_set() or proc is None or proc.poll() is not None:
+            return
+        route = (tick + index) % 3
+        text = messages[(tick + index) % len(messages)].format(name=name)
+        command = (f'tell {self.args.unreal_character} ' if route == 0 else
+                   'world ' if route == 1 else 'zone Dungeon ')
+        try:
+            self.send(name, command + text, paced=False)
+        except (OSError, ValueError) as error:
+            print(f'Performance send failed for {name}: {error}', flush=True)
 
-    def start_performance(self):
+    def start_performance(self, interval=1):
         self.stop_performance()
         self.performance_stop.clear()
+        order = list(range(len(self.names)))
+        random.shuffle(order)
+        slot = interval / len(order)
+        # Keep each bot in the middle half of its own slot to leave a gap between sends.
+        offsets = [slot * (i + random.uniform(0.25, 0.75)) for i in range(len(order))]
 
         def run():
+            cycle_start = time.monotonic()
             tick = 0
-            while not self.performance_stop.wait(1.0):
-                self.performance_tick(tick)
+            while not self.performance_stop.is_set():
+                for index, offset in zip(order, offsets):
+                    if self.performance_stop.wait(max(0, cycle_start + offset - time.monotonic())):
+                        return
+                    self.performance_tick(index, tick)
                 tick += 1
+                cycle_start = max(cycle_start + interval, time.monotonic())
 
         self.performance_thread = threading.Thread(target=run, daemon=True)
         self.performance_thread.start()
-        print('Performance started: each running bot sends once per second. '
+        unit = 'second' if interval == 1 else 'seconds'
+        print(f'Performance started: each running bot sends every {interval} {unit}, at staggered times. '
               'Use reset or another scenario to stop.')
 
-    def scenario(self, kind):
+    def scenario(self, kind, seconds=None):
         if kind not in ('bots', 'unreal', 'unreal-led', 'performance'):
             raise ValueError('scenario must be bots, unreal, unreal-led, or performance')
         if kind == 'performance':
-            self.start_performance()
+            try:
+                interval = 1 if seconds is None else int(seconds)
+            except ValueError:
+                interval = 0
+            if not 1 <= interval <= threading.TIMEOUT_MAX:
+                print('Usage: scenario performance [positive whole seconds]')
+                return
+            self.start_performance(interval)
             return
         self.reset()
         leader = self.names[0]
@@ -289,8 +306,8 @@ class Controller:
                 print(f'{name}: {"running" if p and p.poll() is None else "stopped"}')
         elif action == 'groups' and not args:
             self.show_groups()
-        elif action == 'scenario' and len(args) == 1:
-            self.scenario(args[0])
+        elif action == 'scenario' and (len(args) == 1 or (len(args) == 2 and args[0] == 'performance')):
+            self.scenario(*args)
         elif action == 'reset' and not args:
             self.reset()
         elif action in ('invite', 'kick') and len(args) == 2:
@@ -309,7 +326,7 @@ class Controller:
 
 
 HELP = '''Commands:
-  scenario performance each bot sends a tell, World, or Dungeon message every second
+  scenario performance [seconds]  each bot sends at a staggered time (default: 1 second)
   scenario bots        six bots in one group
   scenario unreal      Unreal + five bots; prompts for manual acceptance
   scenario unreal-led  five bots await invitations from Unreal

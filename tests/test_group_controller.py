@@ -133,7 +133,8 @@ for line in sys.stdin:
         c.performance_stop.clear()
         with patch.object(c, 'send') as send:
             for tick in range(3):
-                c.performance_tick(tick)
+                for index in range(len(c.names)):
+                    c.performance_tick(index, tick)
             self.assertEqual(send.call_count, 6)
             commands = [call.args[1] for call in send.call_args_list
                         if call.args[0] == 'TestBot01']
@@ -143,20 +144,19 @@ for line in sys.stdin:
             self.assertTrue(all(call.kwargs == {'paced': False}
                                 for call in send.call_args_list))
             c.performance_stop.set()
-            c.performance_tick(3)
+            c.performance_tick(0, 3)
             self.assertEqual(send.call_count, 6)
 
     def test_performance_background_lifecycle(self):
         import threading
         c = self.controller
         ticked = threading.Event()
-        with patch.object(c, 'performance_tick', side_effect=lambda tick: ticked.set()) as tick:
+        with patch.object(c, 'performance_tick', side_effect=lambda index, tick: ticked.set()) as tick:
             c.execute('scenario performance')
             first = c.performance_thread
-            self.assertFalse(ticked.wait(0.1))
             self.assertTrue(ticked.wait(2))
-            tick.assert_called_once_with(0)
-            c.execute('scenario performance')
+            self.assertEqual(tick.call_args_list[0].args[1], 0)
+            c.execute('scenario performance 60')
             self.assertFalse(first.is_alive())
             second = c.performance_thread
             c.execute('reset')
@@ -166,6 +166,19 @@ for line in sys.stdin:
             third = c.performance_thread
             c.close()
             self.assertFalse(third.is_alive())
+
+    def test_performance_interval_command(self):
+        c = self.controller
+        with patch.object(c, 'start_performance') as start, patch('builtins.print'):
+            c.execute('scenario performance')
+            start.assert_called_once_with(1)
+            start.reset_mock()
+            c.execute('scenario performance 60')
+            start.assert_called_once_with(60)
+            start.reset_mock()
+            for value in ('0', '-1', 'invalid'):
+                self.assertTrue(c.execute(f'scenario performance {value}'))
+            start.assert_not_called()
 
     def test_actual_generator_claims(self):
         generator = module.load_generator(ROOT.parent / 'TokenGenerator/token_generator.py')
