@@ -37,6 +37,7 @@ std::string ToLower(const std::string& input) {
 
 std::string ChatCmdTypeToString(EChatCmdType type) {
     switch (type) {
+        case EChatCmdType::Guild: return "Guild";
         case EChatCmdType::Tell: return "Tell";
         case EChatCmdType::Group: return "Group";
         case EChatCmdType::Raid: return "Raid";
@@ -64,6 +65,7 @@ std::string ChatCmdTypeToString(EChatCmdType type) {
 }
 
 EChatCmdType ChatCmdTypeFromString(const std::string& str) {
+    if (str == "Guild") return EChatCmdType::Guild;
     if (str == "Tell") return EChatCmdType::Tell;
     if (str == "Group") return EChatCmdType::Group;
     if (str == "Raid") return EChatCmdType::Raid;

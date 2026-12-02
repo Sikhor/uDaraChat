@@ -390,3 +390,17 @@ const ws = await startChat("wss://<server>:9020/", "Alice", "Dungeon", jwtFromGa
 `chat_admin` JWT role and return direct `AdminInfo` or `AdminError` responses.
 See [Remote administration](docs/ADMIN.md) for authorization, examples, and console usage.
 The legacy `Tell`/`DEBUG` diagnostic also requires administrator permission.
+
+## Guild chat
+
+An optional signed JWT string claim `guildId` grants access to that guild's chat.
+Omit it or use an empty string for characters without a guild. IDs are case-sensitive,
+maximum 128 ASCII letters, digits, underscores or hyphens. Invalid claim types or
+values reject login. Clients are subscribed automatically; do not send a guild
+field in `connect:` or subscribe directly to internal `guild_` topics.
+
+Send `Guild:Alice::Hello guild!`; receive `Guild:Alice:42:Hello guild!` for guild 42.
+The server derives the guild and sender from the verified connection. See the
+[Guild chat integration guide](docs/GUILD_CHAT.md) for game token generation and
+Unreal client changes, including the limitations of membership changes on existing
+connections.

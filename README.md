@@ -93,3 +93,10 @@ python3 tools/group_test_controller.py --unreal-character YourCharacter
 See the [administrator guide](docs/ADMIN.md) for JWT roles, issuing administrator
 tokens, and querying connected clients, groups, zones, and channels from outside
 the server using the interactive console. Existing player JWTs remain supported.
+
+## Guild chat
+
+Game-issued JWTs can now include an optional string `guildId` for automatic guild
+chat subscription. See the [Guild chat integration guide](docs/GUILD_CHAT.md) for
+the exact token claims, Unreal client message format, membership changes and test
+steps. Existing tokens without a guild claim remain supported.

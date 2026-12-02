@@ -34,6 +34,7 @@ enum class EChatCmdType {
     AdminChannels,
     AdminInfo,
     AdminError,
+    Guild,
     None
 };
 

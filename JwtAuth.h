@@ -1,5 +1,6 @@
 #pragma once
 #include <jwt-cpp/jwt.h>
+#include "GuildChat.h"
 #include <optional>
 #include <sstream>
 #include <map>
@@ -11,6 +12,7 @@ struct AuthenticatedLogin {
     jwt::date expiresAt{};
     std::string characterName;
     std::string zone; // Client-supplied, not authenticated by JWT.
+    std::string guildId; // Verified JWT claim; empty means no guild.
 };
 struct LoginClock {
     jwt::date value;
@@ -89,7 +91,13 @@ inline std::optional<AuthenticatedLogin> VerifyLogin(
                 if (role.get<std::string>() == "chat_admin") isAdmin = true;
             }
         }
-        return AuthenticatedLogin{isAdmin, token.get_expires_at(), name, fields["zone"]};
+        std::string guildId;
+        if (token.has_payload_claim("guildId")) {
+            stage = "Invalid JWT guildId; expected a string of at most 128 ASCII letters, digits, underscores or hyphens";
+            guildId = token.get_payload_claim("guildId").as_string();
+            if (!IsValidGuildId(guildId)) return reject(stage);
+        }
+        return AuthenticatedLogin{isAdmin, token.get_expires_at(), name, fields["zone"], guildId};
     } catch (const std::exception&) {
         // Never expose library exceptions: they may contain credential data.
         return reject(stage);

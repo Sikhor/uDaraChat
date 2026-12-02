@@ -7,7 +7,7 @@ int main() {
     FDaraChatMsg msg;
     std::string error;
     for (const auto type : {EChatCmdType::Tell, EChatCmdType::Group,
-            EChatCmdType::Raid, EChatCmdType::Zone, EChatCmdType::Channel,
+            EChatCmdType::Raid, EChatCmdType::Zone, EChatCmdType::Channel, EChatCmdType::Guild,
             EChatCmdType::GroupInvite, EChatCmdType::GroupJoin,
             EChatCmdType::GroupJoinInfo, EChatCmdType::GroupDisband,
             EChatCmdType::GroupDisbandInfo, EChatCmdType::GroupKick,

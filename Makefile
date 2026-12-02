@@ -17,7 +17,7 @@ LIBS = -lz -lssl -lcrypto
 CXXCLIENTFLAGS= -O0 -g -std=c++17 -I. 
 CLIENTLIBS = -pthread
 
-uDaraChatServer: uDaraChatServer.cpp JwtAuth.h AdminQueries.h ChatLibrary.h GroupContainer.h ChatLibrary.o GroupContainer.o
+uDaraChatServer: uDaraChatServer.cpp JwtAuth.h GuildChat.h AdminQueries.h ChatLibrary.h GroupContainer.h ChatLibrary.o GroupContainer.o
 	g++  $(CXXFLAGS) uDaraChatServer.cpp  ChatLibrary.o GroupContainer.o uWebSockets/uSockets/*.o $(LIBS) -o uDaraChatServer
 
 uDaraChatBot: uDaraChatBot.cpp BotWebsocket.h ChatLibrary.o Chatter.o
@@ -82,7 +82,7 @@ test: build/JwtAuthTest build/ChatLibraryTest build/GroupInvitationTest build/Ad
 	./build/AdminQueriesTest
 	python3 -m unittest discover -s tests -p 'test_admin_token.py' -v
 
-build/JwtAuthTest: tests/JwtAuthTest.cpp JwtAuth.h
+build/JwtAuthTest: tests/JwtAuthTest.cpp JwtAuth.h GuildChat.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) tests/JwtAuthTest.cpp -lssl -lcrypto -o $@
 

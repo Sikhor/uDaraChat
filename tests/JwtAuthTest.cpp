@@ -96,5 +96,31 @@ int main() {
     std::string reason = "old failure";
     check(dara::VerifyLogin(login(valid), secret, now, &reason).has_value() && reason.empty(),
           "successful login clears diagnostic");
+    auto guildToken = payload().set_payload_claim("guildId", jwt::claim(std::string("42-abc")))
+        .sign(jwt::algorithm::hs256{secret});
+    auto guildLogin = dara::VerifyLogin(login(guildToken), secret, now);
+    check(guildLogin && guildLogin->guildId == "42-abc", "verified guild membership");
+    check(dara::VerifyLogin(login(valid), secret, now)->guildId.empty(), "legacy token has no guild");
+    auto spoofed = dara::VerifyLogin(login(valid) + ";guildId=other", secret, now);
+    check(spoofed && spoofed->guildId.empty(), "unsigned guild login field ignored");
+    for (const auto& id : {std::string(""), std::string("Guild_42"), std::string(128, 'a')}) {
+        auto result = dara::VerifyLogin(login(payload().set_payload_claim("guildId", jwt::claim(id))
+            .sign(jwt::algorithm::hs256{secret})), secret, now);
+        check(result && result->guildId == id, "valid optional guild ID");
+    }
+    for (const auto& id : {std::string("a:b"), std::string("a;b"), std::string("a/b"),
+            std::string("two words"), std::string(129, 'a')}) {
+        check(!dara::VerifyLogin(login(payload().set_payload_claim("guildId", jwt::claim(id))
+            .sign(jwt::algorithm::hs256{secret})), secret, now), "invalid guild ID rejected");
+    }
+    for (const auto& claim : {jwt::claim(picojson::value()), jwt::claim(picojson::value(42.0)),
+            jwt::claim(picojson::value(true))}) {
+        check(!dara::VerifyLogin(login(payload().set_payload_claim("guildId", claim)
+            .sign(jwt::algorithm::hs256{secret})), secret, now), "non-string guild ID rejected");
+    }
+    check(dara::GuildTopic("42") == "guild_42" && dara::GuildTopic("").empty(), "guild routing topics");
+    for (const auto* topic : {"guild_42", "guild_", "tell_alice", "group_abc", "zone_Dungeon"})
+        check(dara::IsProtectedTopic(topic), "protected topic blocks generic routing");
+    check(!dara::IsProtectedTopic("World") && !dara::IsProtectedTopic("Trade"), "public channels remain accessible");
     std::cout << checks << " authentication checks passed\n";
 }

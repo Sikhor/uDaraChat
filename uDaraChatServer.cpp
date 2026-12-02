@@ -43,6 +43,7 @@ struct PerSocketData {
     std::string name;
     std::string zone;
     std::string groupId;
+    std::string guildId;
     std::vector<TopicSlot> topics;
     int nr = 0;
 
@@ -68,7 +69,8 @@ dara::AdminSnapshot CollectAdminSnapshot() {
         std::unordered_set<std::string> channels;
         for (const auto& slot : data->topics)
             if (slot.used && slot.topic.rfind("tell_", 0) != 0 &&
-                    slot.topic.rfind("group_", 0) != 0 && slot.topic.rfind("zone_", 0) != 0)
+                    slot.topic.rfind("group_", 0) != 0 && slot.topic.rfind("zone_", 0) != 0 &&
+                    slot.topic.rfind("guild_", 0) != 0)
                 channels.insert(slot.topic);
         for (const auto& channel : channels) ++state.channels[channel];
     }
@@ -124,6 +126,7 @@ bool HandleConnect(PerSocketData *data, const std::string& message,
     if (!login) return false;
     data->name = login->characterName;
     data->zone = login->zone;
+    data->guildId = login->guildId;
     data->isAdmin = login->isAdmin;
     data->adminExpiresAt = login->expiresAt;
     data->connected = true;
@@ -212,7 +215,7 @@ bool CheckValidTopicName(const std::string& topicName) {
         return false;
     }
     // zone channels are only for the zone server. Therefore they are forbidden
-    if (topicName.rfind("group_", 0) == 0 || topicName.rfind("zone_", 0) == 0) {
+    if (dara::IsProtectedTopic(topicName)) {
         std::cout << TimeStamp() << "Invalid topic reserved for a zone channel: " << topicName << std::endl;
         return false;
     }
@@ -283,6 +286,10 @@ void SubscribeStandardTopics(uWS::WebSocket<true, true, PerSocketData>* ws)
     if(StoreTopicSubscription(perSocketData, topic) == true){
         ws->subscribe(topic);
         std::cout << TimeStamp() << "Subscribed to standard topic: " << topic << std::endl;
+    }
+    const std::string guildTopic = dara::GuildTopic(perSocketData->guildId);
+    if (!guildTopic.empty() && StoreTopicSubscription(perSocketData, guildTopic)) {
+        ws->subscribe(guildTopic);
     }
     SubscribeGroupTopic(ws);
 }
@@ -475,7 +482,11 @@ int main() {
                     activeSessions[perSocketData->name] = ws;
                     perSocketData->groupId= groupContainer->GetCurrentGroupId(perSocketData->name).groupId;
                     groupContainer->SetMemberOnline(perSocketData->name, true);
-                    std::cout << TimeStamp() << "Log: "<< remoteAddressIPV4 << " Client " + perSocketData->name + " connected with groupid:"<< perSocketData->groupId << std::endl;
+                    std::cout << TimeStamp() << "Log: " << remoteAddressIPV4
+                              << " Client " << perSocketData->name
+                              << " connected with groupid:" << perSocketData->groupId
+                              << " guildId:" << (perSocketData->guildId.empty() ? "none" : perSocketData->guildId)
+                              << std::endl;
                     SubscribeStandardTopics(ws);
                     if(!perSocketData->groupId.empty()){
                         std::cout << TimeStamp() << "GroupUpdate to all" << std::endl;
@@ -521,6 +532,7 @@ int main() {
             }
 
             if (msg.rfind("unsubscribe:", 0) == 0) {
+                if (dara::IsProtectedTopic(msg.substr(12))) return;
                 RemoveTopicSubscription(ws, perSocketData, msg.substr(12));
                 DumpTopicSubscription(perSocketData);
                 return;
@@ -531,6 +543,7 @@ int main() {
                 auto sep = msg.find(':', 8);
                 if (sep != std::string::npos) {
                     std::string topic = msg.substr(8, sep - 8);
+                    if (dara::IsProtectedTopic(topic)) return;
                     // old version: std::string payload = msg.substr(sep + 1);
                     std::string payload = msg.substr(8);
                     //payload=topic+":"+perSocketData->name + ":" + msg;
@@ -557,7 +570,16 @@ int main() {
 
             std::cout << TimeStamp() << "***** Parsed ChatMsg: " << ChatCmdTypeToString(ChatMsg.Type) <<"|"<<ChatMsg.Sender<<"|"<<ChatMsg.Recipient<<"|"<<ChatMsg.Message << std::endl;
 
+            if (ChatMsg.Type == EChatCmdType::Guild) {
+                const std::string topic = dara::GuildTopic(perSocketData->guildId);
+                if (topic.empty()) return;
+                // The signed login claim selects the guild, never the recipient.
+                ChatMsg.Recipient = perSocketData->guildId;
+                app->publish(topic, ChatMsg.Serialize(), opCode);
+                return;
+            }
             if (ChatMsg.Type == EChatCmdType::Channel) {
+                if (dara::IsProtectedTopic(ChatMsg.Recipient)) return;
                 app->publish(ChatMsg.Recipient, ChatMsg.Serialize(), opCode);
                 std::cout << TimeStamp() << "Sending World: " << "World : " << ChatMsg.Serialize() << std::endl;
                 return;
