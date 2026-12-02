@@ -51,7 +51,7 @@ for line in sys.stdin:
         self.assertIn('"secret_present": false', content)
         self.assertIn('"secret_file_present": false', content)
         self.assertNotIn('private-token-TestBot01', content)
-        self.assertIn('COMMAND world Hey World! TestBot01 has arrived.', content)
+        self.assertIn('COMMAND world Hey World! Adventure boots on, ready for a party!', content)
         self.assertEqual(len(set(module.GREETINGS)), 6)
         self.assertIn('COMMAND invite UnrealHero', content)
         self.assertIn('COMMAND leave', content)
@@ -95,7 +95,7 @@ for line in sys.stdin:
             c.observe_group('TestBot02', roster)
             send.assert_not_called()
             c.observe_group('TestBot01', roster)
-            send.assert_called_once_with('TestBot01', 'group Hey, I am here! TestBot01 is ready to rock!')
+            send.assert_called_once_with('TestBot01', "group Hey, I'm ready to rock!")
             c.observe_group('TestBot01', roster)
             self.assertEqual(send.call_count, 1)
             c.observe_group('TestBot01', 'CONTROL SENT leave ')
@@ -141,6 +141,8 @@ for line in sys.stdin:
             self.assertTrue(commands[0].startswith('tell UnrealHero '))
             self.assertTrue(commands[1].startswith('world '))
             self.assertTrue(commands[2].startswith('zone Dungeon '))
+            for call in send.call_args_list:
+                self.assertNotIn(call.args[0], call.args[1])
             self.assertTrue(all(call.kwargs == {'paced': False}
                                 for call in send.call_args_list))
             c.performance_stop.set()

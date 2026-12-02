@@ -14,22 +14,22 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 GREETINGS = (
-    "Hey World! {name} has arrived. Adventure boots on, ready for a party!",
-    "Greetings, adventurers! {name} reporting for duty. Who ordered backup?",
-    "Make way for {name}! Freshly spawned and already looking for trouble.",
-    "Hello out there! {name} is online. My inventory is empty, my enthusiasm is full!",
-    "Ta-da! {name} has entered the realm. Let the group adventures begin!",
-    "World, meet {name}! Last to arrive, first to volunteer for questionable quests.",
+    "Hey World! Adventure boots on, ready for a party!",
+    "Greetings, adventurers! Reporting for duty. Who ordered backup?",
+    "Freshly spawned and already looking for trouble.",
+    "Hello out there! My inventory is empty, my enthusiasm is full!",
+    "Ta-da! Let the group adventures begin!",
+    "Last to arrive, first to volunteer for questionable quests.",
 )
 
 
 GROUP_GREETINGS = (
-    "Hey, I am here! {name} is ready to rock!",
-    "{name} reporting for adventure! Let's turn monsters into loot!",
-    "Party time! {name} brought courage, snacks, and questionable tactics!",
-    "Backup has arrived! {name} is ready to roll. Who needs a hero?",
-    "{name} joined the crew! Boots laced, weapons ready, let's rock!",
-    "Save some loot for me! {name} is here and ready for trouble!",
+    "Hey, I'm ready to rock!",
+    "Reporting for adventure! Let's turn monsters into loot!",
+    "Party time! I brought courage, snacks, and questionable tactics!",
+    "Backup has arrived! Who needs a hero?",
+    "Boots laced, weapons ready, let's rock!",
+    "Save some loot for me! I'm ready for trouble!",
 )
 
 
@@ -104,7 +104,7 @@ class Controller:
         if proc.poll() is not None:
             raise RuntimeError(f'{name} disconnected after login; inspect {name}.log')
         print(f'{name}: connection opened and login sent (not an authentication acknowledgement).')
-        greeting = GREETINGS[self.names.index(name)].format(name=name)
+        greeting = GREETINGS[self.names.index(name)]
         self.send(name, 'world ' + greeting)
 
     def observe_group(self, name, line):
@@ -137,7 +137,7 @@ class Controller:
                     self.greeted_groups[name] = group_id
                     greet = True
             if greet:
-                greeting = GROUP_GREETINGS[self.names.index(name)].format(name=name)
+                greeting = GROUP_GREETINGS[self.names.index(name)]
                 self.send(name, 'group ' + greeting)
         elif line.startswith('CONTROL SENT leave'):
             # A sent command is not a server acknowledgement.
@@ -214,19 +214,19 @@ class Controller:
 
     def performance_tick(self, index, tick):
         messages = (
-            "{name} scouts ahead: dragon tracks by the old watchtower. Bring fire resistance!",
-            "{name} calls for adventurers! The moonlit citadel awaits; healers get first pick of potions!",
-            "{name} spots glowing runes beneath the crypt. Shields up; the next chest might have teeth!",
-            "{name} found a legendary map! Meet at the tavern after we defeat the goblin king.",
-            "{name} announces a rare spawn in the enchanted forest. Ready your bows and save some loot!",
-            "{name} hears the dungeon guardian waking. Mana full, torches lit, onward to glory!",
+            "Dragon tracks by the old watchtower. Bring fire resistance!",
+            "Calling all adventurers! The moonlit citadel awaits; healers get first pick of potions!",
+            "I spotted glowing runes beneath the crypt. Shields up; the next chest might have teeth!",
+            "I found a legendary map! Meet at the tavern after we defeat the goblin king.",
+            "Rare spawn in the enchanted forest. Ready your bows and save some loot!",
+            "I hear the dungeon guardian waking. Mana full, torches lit, onward to glory!",
         )
         name = self.names[index]
         proc = self.processes.get(name)
         if self.performance_stop.is_set() or proc is None or proc.poll() is not None:
             return
         route = (tick + index) % 3
-        text = messages[(tick + index) % len(messages)].format(name=name)
+        text = messages[(tick + index) % len(messages)]
         command = (f'tell {self.args.unreal_character} ' if route == 0 else
                    'world ' if route == 1 else 'zone Dungeon ')
         try:

@@ -31,8 +31,7 @@ signing secret are not placed on process command lines or printed by the control
 This is a trusted administrator tool capable of minting character identities.
 
 Each bot sends its own distinct arrival greeting to World after startup (and again
-on reconnect), including its character name. Unreal must display the World channel
-to see these messages.
+on reconnect). Unreal must display the World channel to see these messages.
 
 The default bot names are `TestBot01` through `TestBot06`. Use `--prefix AnotherBot`
 to change them. `--days 1` controls validity; `--delay 2` changes the pause between
