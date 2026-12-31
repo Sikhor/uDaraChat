@@ -35,6 +35,22 @@ enum class EChatCmdType {
     AdminInfo,
     AdminError,
     Guild,
+    RosterSync,
+    RosterInfo,
+    RosterError,
+    RaidCreate,
+    RaidInvite,
+    RaidInviteGroup,
+    RaidAccept,
+    RaidDecline,
+    RaidMove,
+    RaidKick,
+    RaidPromote,
+    RaidDetachGroup,
+    RaidLeave,
+    RaidDisband,
+    RaidConvert,
+    RaidWarning,
     None
 };
 

@@ -14,6 +14,12 @@ int main() {
             EChatCmdType::GroupKickInfo, EChatCmdType::GroupInfo,
             EChatCmdType::Alive, EChatCmdType::AliveInfo, EChatCmdType::AdminStatus,
             EChatCmdType::AdminGroups, EChatCmdType::AdminZones, EChatCmdType::AdminChannels,
+            EChatCmdType::RosterSync, EChatCmdType::RosterError, EChatCmdType::RosterInfo,
+            EChatCmdType::RaidCreate, EChatCmdType::RaidInvite, EChatCmdType::RaidInviteGroup,
+            EChatCmdType::RaidAccept, EChatCmdType::RaidDecline, EChatCmdType::RaidMove,
+            EChatCmdType::RaidKick, EChatCmdType::RaidPromote, EChatCmdType::RaidDetachGroup,
+            EChatCmdType::RaidLeave, EChatCmdType::RaidDisband, EChatCmdType::RaidConvert,
+            EChatCmdType::RaidWarning,
             EChatCmdType::AdminInfo, EChatCmdType::AdminError}) {
         const std::string frame = ChatCmdTypeToString(type) + ":Alice::text:with:colons::";
         assert(library.TryParseMessage(frame, msg, error));

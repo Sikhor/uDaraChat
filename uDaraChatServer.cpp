@@ -1,3 +1,4 @@
+#include "RosterProtocol.h"
 #include "AdminQueries.h"
 #include "App.h"
 #include "ChatLibrary.h"
@@ -42,7 +43,9 @@ struct PerSocketData {
     /* Fill with user data */
     std::string name;
     std::string zone;
-    std::string groupId;
+    std::string groupId, raidId;
+    bool v2 = false;
+    int64_t revision = 0;
     std::string guildId;
     std::vector<TopicSlot> topics;
     int nr = 0;
@@ -147,26 +150,6 @@ bool DumpTopicSubscription(PerSocketData *data)
 
 
 
-bool RemoveGroupSubscription(uWS::WebSocket<true, true, PerSocketData>* ws)
-{
-    PerSocketData *data = (PerSocketData *) ws->getUserData();
-    std::string oldGroupTopic;
-    for (size_t i = 0; i < data->topics.size(); ++i) {
-        TopicSlot& slot = data->topics[i];
-
-        if (slot.used && slot.topic.rfind("group_", 0) == 0) {
-            oldGroupTopic = slot.topic;
-            data->topics[i].topic= "none";
-            data->topics[i].used= false;
-            std::cout << TimeStamp() << data->name << " Removed group topic in slot " << i << ":" << oldGroupTopic << std::endl;
-            ws->unsubscribe(oldGroupTopic);
-            return true;
-        }
-    }
-    std::cout << TimeStamp() << "Old group topic slot not found so no need to unsusbcribe" << std::endl;
-    return false;
-}
-
 bool RemoveTopicSubscription(uWS::WebSocket<true, true, PerSocketData>* ws,PerSocketData *data, const std::string& oldTopic)
 {
     for (size_t i = 0; i < data->topics.size(); ++i) {
@@ -245,28 +228,6 @@ void HandleSubscribeMessage(uWS::WebSocket<true, true, PerSocketData>* ws, std::
 }
 
 
-void SubscribeGroupTopic(uWS::WebSocket<true, true, PerSocketData>* ws)
-{
-    PerSocketData *perSocketData = (PerSocketData *) ws->getUserData();
-    std::string topic;
-
-    if(perSocketData->groupId.empty()){
-        std::cout << TimeStamp() << "No groupId set, so no need to subscribe" << std::endl;
-        return;
-    }
-
-    if(perSocketData->groupId.rfind("group_", 0) == 0){
-        topic = perSocketData->groupId;
-    }else{
-        topic = groupContainer->GetGroupTopic(perSocketData->groupId);
-    }
-    // Remove old group topic subscription
-    if(StoreTopicSubscription(perSocketData, topic) == true){
-        ws->subscribe(topic);
-        std::cout << TimeStamp() << "Subscribed to standard topic: " << topic << std::endl;
-    }
-
-}
 void SubscribeStandardTopics(uWS::WebSocket<true, true, PerSocketData>* ws)
 {
     PerSocketData *perSocketData = (PerSocketData *) ws->getUserData();
@@ -291,7 +252,6 @@ void SubscribeStandardTopics(uWS::WebSocket<true, true, PerSocketData>* ws)
     if (!guildTopic.empty() && StoreTopicSubscription(perSocketData, guildTopic)) {
         ws->subscribe(guildTopic);
     }
-    SubscribeGroupTopic(ws);
 }
 
 void SendGroupUpdateInfo(uWS::SSLApp *app, uWS::OpCode opCode, std::string groupId)
@@ -341,6 +301,155 @@ FDaraRawChatMsg GetRawChatMsgFromBinaryAlive(const std::vector<uint8_t>& data)
 }
 
 
+void RosterError(DaraSocket* ws, const std::string& reason) {
+    ws->send("RosterError:GroupAdmin::" + reason, uWS::TEXT);
+}
+
+void SendSnapshot(DaraSocket* ws) {
+    auto data = ws->getUserData();
+    auto body = groupContainer->Snapshot(data->name);
+    if (body.size() > 32768) return RosterError(ws, "Snapshot too large");
+    ws->send("RosterInfo:GroupAdmin::" + body, uWS::TEXT);
+    data->revision = groupContainer->Revision(data->name);
+}
+
+// Membership subscriptions are independent of the custom channel slot limit.
+void FlushRosters(uWS::SSLApp* app, bool legacy = true, const std::string& departed = "",
+                  const std::string& oldGroup = "") {
+    auto names = groupContainer->TakeChanges();
+    std::set<std::string> ordinary;
+    for (const auto& name : names) {
+        auto it = activeSessions.find(name);
+        if (it == activeSessions.end()) continue;
+        auto ws = it->second;
+        auto data = ws->getUserData();
+        auto raid = groupContainer->RaidId(name);
+        auto group = groupContainer->GetGroupInfo(name).groupId;
+        if (!raid.empty() && !data->v2) group = raid = "";
+        auto migrate = [&](std::string& current, const std::string& next) {
+            if (current == next) return;
+            if (!current.empty()) ws->unsubscribe(current);
+            if (!next.empty()) ws->subscribe(next);
+            current = next;
+        };
+        migrate(data->groupId, group);
+        migrate(data->raidId, raid);
+        if (!group.empty() && raid.empty()) ordinary.insert(group);
+        if (data->v2 && data->revision < groupContainer->Revision(name)) SendSnapshot(ws);
+    }
+    if (!departed.empty())
+        app->publish(oldGroup, "GroupDisbandInfo:" + departed + "::left the group", uWS::TEXT);
+    if (legacy)
+        for (const auto& id : ordinary) SendGroupUpdateInfo(app, uWS::TEXT, id);
+}
+
+bool HandleRoster(uWS::SSLApp* app, DaraSocket* ws, const FDaraChatMsg& msg) {
+    using C = EChatCmdType;
+    auto data = ws->getUserData();
+    auto type = msg.Type;
+    if ((type == C::RosterSync || type == C::GroupJoin || type == C::GroupInvite) &&
+        !dara::RosterString(data->name)) {
+        RosterError(ws, "Character name incompatible with roster");
+        return true;
+    }
+    if (type == C::Raid || type == C::RaidWarning) {
+        if (data->raidId.empty() || !msg.Recipient.empty() ||
+            (type == C::RaidWarning && !groupContainer->CanWarn(data->name)))
+            RosterError(ws, "Raid permission denied");
+        else app->publish(data->raidId, msg.Serialize(), uWS::TEXT);
+        return true;
+    }
+    if (type == C::RosterInfo || type == C::RosterError || type == C::GroupInfo ||
+        type == C::GroupJoinInfo || type == C::GroupDisbandInfo || type == C::GroupKickInfo ||
+        type == C::AliveInfo) {
+        RosterError(ws, "Server notification only");
+        return true;
+    }
+    if (type < C::RosterSync || type > C::RaidConvert) {
+        if (type == C::GroupInvite || type == C::GroupJoin || type == C::GroupDisband ||
+            type == C::GroupKick) {
+            if (!groupContainer->RaidId(data->name).empty() ||
+                !groupContainer->RaidId(msg.Recipient).empty()) {
+                RosterError(ws, "Use v2 raid commands");
+                return true;
+            }
+        }
+        return false;
+    }
+    auto q = dara::ParseRoster(msg);
+    if (!q) {
+        RosterError(ws, "Invalid roster request");
+    } else if (type == C::RosterSync) {
+        groupContainer->Expire();
+        data->v2 = true;
+        groupContainer->Sync(data->name);
+        const auto previous = data->revision;
+        FlushRosters(app, false);
+        if (data->revision == previous) SendSnapshot(ws);
+    } else if (!data->v2) {
+        RosterError(ws, "RosterSync required");
+    } else if (q->revision != groupContainer->Revision(data->name)) {
+        RosterError(ws, "Stale revision");
+        SendSnapshot(ws);
+    } else if (!q->recipient.empty() && !activeSessions.contains(q->recipient)) {
+        RosterError(ws, "Invitee offline");
+    } else {
+        auto result = groupContainer->Apply(data->name, *q);
+        if (!result.error.empty()) RosterError(ws, result.error);
+        if (!result.invitationId.empty()) {
+            auto notification = msg;
+            notification.Message = "{\"InvitationId\":\"" + result.invitationId + "\"}";
+            activeSessions.at(q->recipient)->send(notification.Serialize(), uWS::TEXT);
+        }
+        FlushRosters(app);
+    }
+    return true;
+}
+
+const char* Setting(const char* key, const char* fallback) {
+    const char* value = std::getenv(key);
+    return value && *value ? value : fallback;
+}
+
+int SettingNumber(const char* key, const char* fallback, int maximum) {
+    const char* value = Setting(key, fallback);
+    char* end = nullptr;
+    long n = std::strtol(value, &end, 10);
+    if (*end || n < 1 || n > maximum) {
+        std::cerr << "Invalid " << key << std::endl;
+        std::exit(1);
+    }
+    return int(n);
+}
+
+bool ListenPrivate(uWS::SSLApp& service, const std::string& token, int port) {
+    if (service.constructorFailed()) return false;
+    bool bound = false;
+    service.post("/v2/rosters", [expected = "Bearer " + token](auto* res, auto* req) {
+        auto auth = req->getHeader("authorization");
+        if (auth.size() != expected.size() || CRYPTO_memcmp(auth.data(), expected.data(), auth.size())) {
+            res->writeStatus(auth.empty() ? "401 Unauthorized" : "403 Forbidden")
+                ->writeHeader("Cache-Control", "no-store")->end("", true);
+            return;
+        }
+        res->onAborted([] {});
+        res->onData([res, body = std::string{}](std::string_view chunk, bool last) mutable {
+            if (chunk.size() > dara::MaxRosterRequest - body.size()) {
+                res->writeStatus("413 Payload Too Large")->writeHeader("Cache-Control", "no-store")->end("", true);
+                return;
+            }
+            body.append(chunk);
+            if (!last) return;
+            std::string out;
+            int status = uWS::protocol::isValidUtf8(reinterpret_cast<unsigned char*>(body.data()), body.size())
+                ? dara::RosterBatch(*groupContainer, body, out) : 400;
+            if (status != 200) res->writeStatus(status == 400 ? "400 Bad Request" : "413 Payload Too Large");
+            res->writeHeader("Cache-Control", "no-store")->writeHeader("Content-Type", "application/json")->end(out);
+        });
+    }).listen("127.0.0.1", port, [&](auto* socket) { bound = socket != nullptr; });
+    return bound;
+}
+
 int main() {
     const char* configuredSecret = std::getenv("DARA_CHAT_JWT_SECRET");
     if (!configuredSecret || !*configuredSecret) {
@@ -350,8 +459,9 @@ int main() {
     const std::string jwtSecret(configuredSecret); // Raw UTF-8 bytes, no decoding.
 
 
-    constexpr const char* tlsKey = "/etc/letsencrypt/live/gameinfo.daraempire.com/privkey.pem";
-    constexpr const char* tlsChain = "/etc/letsencrypt/live/gameinfo.daraempire.com/fullchain.pem";
+    const char* tlsKey = Setting("DARA_CHAT_TLS_KEY", "/etc/letsencrypt/live/gameinfo.daraempire.com/privkey.pem");
+    const char* tlsChain = Setting("DARA_CHAT_TLS_CHAIN", "/etc/letsencrypt/live/gameinfo.daraempire.com/fullchain.pem");
+    int port = SettingNumber("DARA_CHAT_PORT", "9020", 65535);
     bool filesReadable = true;
     for (const char* path : {tlsKey, tlsChain}) {
         FILE* file = std::fopen(path, "rb");
@@ -401,6 +511,23 @@ int main() {
         delete chatLibrary;
         return 1;
     }
+    groupContainer->grace = std::chrono::seconds(SettingNumber("DARA_RAID_GRACE_SECONDS", "120", 86400));
+    std::unique_ptr<uWS::SSLApp> service;
+    const std::string token = Setting("DARA_ROSTER_TOKEN", "");
+    if (!token.empty()) {
+        service = std::make_unique<uWS::SSLApp>(uWS::SocketContextOptions{
+            .key_file_name = tlsKey, .cert_file_name = tlsChain});
+        if (token == jwtSecret || !ListenPrivate(*service, token, SettingNumber("DARA_ROSTER_PORT", "9021", 65535))) {
+            std::cerr << "Invalid service credential or private listener unavailable" << std::endl;
+            return 1;
+        }
+    }
+    auto timer = us_create_timer(reinterpret_cast<us_loop_t*>(app->getLoop()), 1, sizeof(uWS::SSLApp*));
+    *static_cast<uWS::SSLApp**>(us_timer_ext(timer)) = app;
+    us_timer_set(timer, [](us_timer_t* t) {
+        groupContainer->Expire();
+        FlushRosters(*static_cast<uWS::SSLApp**>(us_timer_ext(t)));
+    }, 1000, 1000);
     bool listening = false;
 
     app->ws<PerSocketData>("/*", {
@@ -424,7 +551,7 @@ int main() {
                 topic.topic= std::to_string((uintptr_t)ws) + "-" + std::to_string(i);
                 topic.used=false;
                 perSocketData->topics.push_back(topic);
-                ws->subscribe(topic.topic);
+
             }
             std::string_view remoteAddress = ws->getRemoteAddressAsText();
             std::string remoteAddressIPV4= ConvertMappedIPv6ToIPv4(std::string(remoteAddress));
@@ -434,7 +561,7 @@ int main() {
         },
         .message = [&app, &jwtSecret](auto *ws, std::string_view message, uWS::OpCode opCode) {
             static int messageCount = 0;
-            static bool scheduleFlip= false;
+
             messageCount++;
 
             PerSocketData *perSocketData = (PerSocketData *) ws->getUserData();
@@ -475,23 +602,19 @@ int main() {
                 // handle connect
                 std::string failureReason;
                 if(HandleConnect(perSocketData, msg, jwtSecret, failureReason)){
-                    // setting groupId from group container
-                    // One authenticated connection per character. Retire the old socket on reconnect.
-                    auto old = activeSessions.find(perSocketData->name);
-                    if (old != activeSessions.end() && old->second != ws) old->second->end(1000, "Reconnected");
-                    activeSessions[perSocketData->name] = ws;
-                    perSocketData->groupId= groupContainer->GetCurrentGroupId(perSocketData->name).groupId;
-                    groupContainer->SetMemberOnline(perSocketData->name, true);
+                    auto& current = activeSessions[perSocketData->name];
+                    auto previous = std::exchange(current, ws);
+                    if (previous && previous != ws) previous->end(1000, "Reconnected");
+                    groupContainer->Expire();
+                    const auto& zone = perSocketData->zone;
+                    groupContainer->Login(perSocketData->name, dara::RosterString(zone) ? zone : "");
+                    SubscribeStandardTopics(ws);
+                    FlushRosters(app);
                     std::cout << TimeStamp() << "Log: " << remoteAddressIPV4
                               << " Client " << perSocketData->name
                               << " connected with groupid:" << perSocketData->groupId
                               << " guildId:" << (perSocketData->guildId.empty() ? "none" : perSocketData->guildId)
                               << std::endl;
-                    SubscribeStandardTopics(ws);
-                    if(!perSocketData->groupId.empty()){
-                        std::cout << TimeStamp() << "GroupUpdate to all" << std::endl;
-                        SendGroupUpdateInfo(app, opCode, perSocketData->groupId);
-                    }
                 } else {
                     std::cout << TimeStamp() << "[AUTH REJECTED] ip=" << remoteAddressIPV4
                               << " reason=" << failureReason << std::endl;
@@ -507,24 +630,6 @@ int main() {
                 return;
             }
 
-            if (msg.rfind("schedule:", 0) == 0) {
-                return; // Reserved internal maintenance command; not available to clients.
-
-                if(scheduleFlip==false){
-                    std::vector<std::string> groupIds= groupContainer->GetUniqueGroupIds();
-                    for (auto& groupId : groupIds) {
-                        SendGroupUpdateInfo(app, opCode, groupId);
-
-                    }
-                    groupContainer->DumpGroups();
-                    scheduleFlip= true;
-                }
-                else{
-                    // Keep offline members in their groups. WebSocket close handles presence.
-                    groupContainer->DumpGroups();
-                    scheduleFlip= false;
-                }
-            }
             if (msg.rfind("subscribe:", 0) == 0) {
                 HandleSubscribeMessage(ws, msg);
                 DumpTopicSubscription(perSocketData);
@@ -543,7 +648,7 @@ int main() {
                 auto sep = msg.find(':', 8);
                 if (sep != std::string::npos) {
                     std::string topic = msg.substr(8, sep - 8);
-                    if (dara::IsProtectedTopic(topic)) return;
+                    if (dara::IsProtectedTopic(topic) || ChatCmdTypeFromString(topic) != EChatCmdType::None) return;
                     // old version: std::string payload = msg.substr(sep + 1);
                     std::string payload = msg.substr(8);
                     //payload=topic+":"+perSocketData->name + ":" + msg;
@@ -560,6 +665,7 @@ int main() {
             if (!chatLibrary->TryParseMessage(msg, ChatMsg, parseError)) return;
             // Never trust the sender field supplied by the client.
             ChatMsg.Sender = perSocketData->name;
+            if (HandleRoster(app, ws, ChatMsg)) return;
             if (dara::IsAdminQuery(ChatMsg.Type) || ChatMsg.Type == EChatCmdType::AdminInfo ||
                     ChatMsg.Type == EChatCmdType::AdminError) {
                 const auto reply = dara::AnswerAdminQuery(ChatMsg, perSocketData->isAdmin &&
@@ -567,8 +673,6 @@ int main() {
                 ws->send(reply.Serialize(), uWS::OpCode::TEXT);
                 return;
             }
-
-            std::cout << TimeStamp() << "***** Parsed ChatMsg: " << ChatCmdTypeToString(ChatMsg.Type) <<"|"<<ChatMsg.Sender<<"|"<<ChatMsg.Recipient<<"|"<<ChatMsg.Message << std::endl;
 
             if (ChatMsg.Type == EChatCmdType::Guild) {
                 const std::string topic = dara::GuildTopic(perSocketData->guildId);
@@ -620,107 +724,37 @@ int main() {
             }
 
 
-            if(ChatMsg.Type == EChatCmdType::GroupInvite){
-                std::string Inviter=ChatMsg.Sender;
-                std::string Invited=ChatMsg.Recipient;
-                std::cout << TimeStamp() << "GroupInvite: " << ChatMsg.Sender << " inviting " << ChatMsg.Recipient << " to group " << ChatMsg.Message << std::endl;
-                // Check if the sender is already in a group otherwise start one
-                if(perSocketData->groupId.empty()){
-                    std::cout << "GroupInvite with no group yet: " << ChatMsg.Sender << std::endl;
-                    GroupInfo info=groupContainer->GroupStartGroup(ChatMsg.Sender);
-
-                    if (info.errorCode != 0) return;
-                    perSocketData->groupId=info.groupId;
-                    SubscribeGroupTopic(ws);
-                    DumpTopicSubscription(perSocketData);
+            if (ChatMsg.Type == EChatCmdType::GroupInvite) {
+                if (perSocketData->groupId.empty()) {
+                    groupContainer->GroupStartGroup(ChatMsg.Sender);
+                    FlushRosters(app, false);
                 }
-
-                GroupInfo inviteCheck = groupContainer->GroupInvite(Invited, Inviter);
-                if (inviteCheck.errorCode != 1) return;
+                if (groupContainer->GroupInvite(ChatMsg.Recipient, ChatMsg.Sender).errorCode != 1) return;
                 groupContainer->RemoveOldInvites();
-                groupContainer->AddInvite(Inviter, Invited);
-                // we must forward  this message to the tell_ topic channel
-                std::string telltopic="tell_"+ToLower(Invited);
-
-                ChatMsg.Type = EChatCmdType::GroupInvite;
-                app->publish(telltopic, ChatMsg.Serialize(), opCode);
-                std::cout << TimeStamp() << "Sending Cmd: " << telltopic << " : " << ChatMsg.Serialize() << std::endl;
+                groupContainer->AddInvite(ChatMsg.Sender, ChatMsg.Recipient);
+                app->publish("tell_" + ToLower(ChatMsg.Recipient), ChatMsg.Serialize(), opCode);
                 return;
             }
-            if(ChatMsg.Type == EChatCmdType::GroupJoin){
-                std::string Inviter=ChatMsg.Recipient;
-                std::string Invited=ChatMsg.Sender;
-                std::cout << TimeStamp() << "GroupJoin: " << Invited << " wants to join group of " << Inviter <<std::endl;
-                // remove outdated invites
+            if (ChatMsg.Type == EChatCmdType::GroupJoin) {
+                const auto& leader = ChatMsg.Recipient;
+                const auto& name = ChatMsg.Sender;
                 groupContainer->RemoveOldInvites();
-                // did we get an invite?
-                if(groupContainer->CheckHasInvited(Inviter, Invited) == false){
-                    std::cout << TimeStamp() << "GroupJoin: " << Inviter << " has not invited " << Invited << " to a group" <<std::endl;
-                    return;
-                }
-                // Validate target group before leaving a solo group.
-                GroupInfo targetGroup = groupContainer->GetGroupInfo(Inviter);
-                if (targetGroup.groupId.empty() || targetGroup.memberCount >= groupContainer->MyMaxGroupMembers) return;
-                // Check if the sender is already in a group otherwise start one
-                GroupInfo info=groupContainer->GetGroupInfo(Invited);
-                if (!info.groupId.empty() && info.groupId == targetGroup.groupId) return;
-                if(info.memberCount==1){
-                    //can leave group as I am solo in there and want to join other group
-                    RemoveGroupSubscription(ws);
-                    groupContainer->GroupDisband(Invited);
-                    perSocketData->groupId="";
-                }
-                std::cout << TimeStamp() << "GroupJoin: " << Invited << " has Membercount " << std::to_string(info.memberCount) <<std::endl;
-
-                if(perSocketData->groupId.empty() ){
-                    std::cout << TimeStamp() << "GroupJoin: Joining group. Got GroupInvite with no group yet: " << ChatMsg.Sender << std::endl;
-                    GroupInfo info=groupContainer->GroupJoin(Invited, Inviter);
-
-                    if (info.errorCode != 0 || info.groupId.empty()) return;
-                    // New Group
-                    if (info.errorCode != 0) return;
-                    perSocketData->groupId=info.groupId;
-                    SubscribeGroupTopic(ws);
-                    DumpTopicSubscription(perSocketData);
-
-                    std::cout << TimeStamp() << ChatMsg.Sender << " new Group is now: " << info.groupId << std::endl;
-                    groupContainer->RemoveInvite(Inviter, Invited);
-
-                    FDaraChatMsg msg;
-                    msg.Type = EChatCmdType::Group;
-                    msg.Sender= perSocketData->name;
-                    std::string newGroupTopic= perSocketData->groupId;
-
-                    msg.Type = EChatCmdType::GroupJoinInfo;
-                    //app->publish(newGroupTopic, chatLibrary->GetGroupJoinInfoMessage(msg), opCode);
-                    SendGroupUpdateInfo(app, opCode, newGroupTopic);
-
-                }else{
-                    std::cout << "GroupJoin: " << ChatMsg.Sender << " cannot join as in another group:  " <<  perSocketData->groupId << std::endl;
-                }
-                groupContainer->DumpGroups();// shall we let this message pass as it shall be published to the recipient?
+                if (!groupContainer->CheckHasInvited(leader, name)) return;
+                auto dest = groupContainer->GetGroupInfo(leader);
+                auto src = groupContainer->GetGroupInfo(name);
+                if (!dest.isLeader || dest.memberCount >= 6 || src.memberCount > 1 ||
+                    src.groupId == dest.groupId) return;
+                if (src.memberCount == 1) groupContainer->GroupDisband(name);
+                groupContainer->GroupJoin(name, leader);
+                groupContainer->RemoveInvite(leader, name);
+                FlushRosters(app);
                 return;
             }
-            if(ChatMsg.Type == EChatCmdType::GroupDisband){
-                if(!perSocketData->groupId.empty()){
-                    // disband from old group if not empty
-                    std::cout << TimeStamp() << "GroupDisband: " << ChatMsg.Sender << " former groupId: " << perSocketData->groupId<< std::endl;
-                    std::string oldGroupTopic= groupContainer->GetGroupTopic(perSocketData->groupId);
-
-                    GroupInfo info=groupContainer->GroupDisband(ChatMsg.Sender);
-                    RemoveGroupSubscription(ws);
-                    perSocketData->groupId="";
-                    DumpTopicSubscription(perSocketData);
-
-                    FDaraChatMsg msg;
-
-                    msg.Type = EChatCmdType::GroupDisbandInfo;
-                    msg.Sender= perSocketData->name;
-                    app->publish(oldGroupTopic, chatLibrary->GetGroupDisbandInfoMessage(msg), opCode);
-                    SendGroupUpdateInfo(app, opCode, oldGroupTopic);
-                }else{
-                    std::cout << TimeStamp() << "Received GroupDisband with no group ! " << ChatMsg.Sender << std::endl;
-                }
+            if (ChatMsg.Type == EChatCmdType::GroupDisband) {
+                auto old = perSocketData->groupId;
+                if (old.empty()) return;
+                groupContainer->GroupDisband(ChatMsg.Sender);
+                FlushRosters(app, true, ChatMsg.Sender, old);
                 return;
             }
             if(ChatMsg.Type == EChatCmdType::Alive){
@@ -737,8 +771,8 @@ int main() {
                 msg.Sender=ChatMsg.Sender;
                 msg.Recipient = "";
                 msg.Message= member.zone + ";"+ ChatMsg.Message;
-                std::string topic=perSocketData->groupId;
-                app->publish(topic, msg.Serialize(), opCode);
+                auto topic = perSocketData->raidId.empty() ? perSocketData->groupId : perSocketData->raidId;
+                if (!topic.empty()) app->publish(topic, msg.Serialize(), opCode);
                 std::cout << TimeStamp() << "Sending AliveInfo: " << topic << ":" << msg.Serialize() << std::endl;
                 return;
             }
@@ -763,25 +797,27 @@ int main() {
             auto it = activeSessions.find(data->name);
             if (it == activeSessions.end() || it->second != ws) return;
             activeSessions.erase(it);
-            if (groupContainer->SetMemberOnline(data->name, false) && !data->groupId.empty())
-                SendGroupUpdateInfo(app, uWS::OpCode::TEXT, data->groupId);
+            groupContainer->SetMemberOnline(data->name, false);
+            FlushRosters(app);
         }
-    }).listen(9020, [&listening](auto *listen_s) {
+    }).listen(Setting("DARA_CHAT_BIND", ""), port, [&](auto *listen_s) {
         if (listen_s) {
             listening = true;
-            std::cout << TimeStamp() << "Listening on wss://gameinfo.daraempire.com:9020/" << std::endl;
+            std::cout << TimeStamp() << "Listening on WSS port " << port << std::endl;
             //listen_socket = listen_s;
         }
     });
 
     if (!listening) {
-        std::cerr << "TLS startup failed: cannot listen on port 9020; check whether another process already owns the port." << std::endl;
+        std::cerr << "TLS startup failed: cannot listen on configured port; check whether another process already owns the port." << std::endl;
         delete app;
         delete groupContainer;
         delete chatLibrary;
         return 1;
     }
     app->run();
+    us_timer_close(timer);
+    service.reset();
 
     delete app;
 

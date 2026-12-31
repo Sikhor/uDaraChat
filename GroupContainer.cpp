@@ -105,7 +105,10 @@ GroupInfo GroupContainer::GroupStartGroup(const std::string& leaderName)
     newMember.groupId = GetNewGroupId();
     newMember.isLeader = true;
     newMember.isOnline = true;
+    newMember.zone = Identify(newMember.name).zone;
+    newMember.slot = FreeSlot(newMember.groupId);
     MyGroups.push_back(newMember);
+    Changed(newMember.groupId);
 
     GroupInfo groupInfo;
     groupInfo.groupId = newMember.groupId;
@@ -134,6 +137,10 @@ GroupInfo GroupContainer::GroupJoin(const std::string& memberName, const std::st
         LeaderInfo.errorCode= DARAGROUPLEADERHASNOGROUP    ;
         return LeaderInfo;
     }
+    if (!LeaderInfo.isLeader || FindRaid(LeaderInfo.groupId)) {
+        LeaderInfo.errorCode = DARAGROUPISNOTLEADER;
+        return LeaderInfo;
+    }
     // If group is full, do not add
     if (LeaderInfo.memberCount >= MyMaxGroupMembers)
     {
@@ -155,7 +162,10 @@ GroupInfo GroupContainer::GroupJoin(const std::string& memberName, const std::st
     newMember.groupId = LeaderInfo.groupId;
     newMember.isLeader = false;
     newMember.isOnline = true;
+    newMember.zone = Identify(newMember.name).zone;
+    newMember.slot = FreeSlot(newMember.groupId);
     MyGroups.push_back(newMember);
+    Changed(newMember.groupId);
 
     // as we join group group is now one more
     LeaderInfo.memberCount = LeaderInfo.memberCount + 1;
@@ -177,7 +187,7 @@ GroupInfo GroupContainer::GroupInvite(const std::string& memberName, const std::
     LeaderInfo= GetGroupInfo(leaderName);
     MemberInfo= GetGroupInfo(memberName);
 
-    if(LeaderInfo.isLeader!=true){
+    if(!LeaderInfo.isLeader || FindRaid(LeaderInfo.groupId) || FindRaid(MemberInfo.groupId)){
         LeaderInfo.groupId="";
         LeaderInfo.memberCount=0;
         LeaderInfo.errorCode= DARAGROUPISNOTLEADER;
@@ -212,7 +222,7 @@ GroupInfo GroupContainer::GroupKickMember(const std::string& memberName, const s
 
     LeaderInfo= GetGroupInfo(leaderName);
     std::cout << "Leader: " << leaderName<< " Group: " << LeaderInfo.groupId << " Leader: " << LeaderInfo.isLeader<< std::endl;
-    if(LeaderInfo.isLeader!=true ){
+    if(!LeaderInfo.isLeader || FindRaid(LeaderInfo.groupId)){
         LeaderInfo.errorCode= DARAGROUPISNOTLEADER;
         LeaderInfo.groupId="";
         LeaderInfo.memberCount=0; 
@@ -225,43 +235,18 @@ GroupInfo GroupContainer::GroupKickMember(const std::string& memberName, const s
         return MemberInfo;
     }
 
-    MyGroups.erase(
-            std::remove_if(MyGroups.begin(), MyGroups.end(),
-                [&](const GroupMember& member)
-                {
-                    return member.name == memberName;
-                }),
-            MyGroups.end()
-        );
-
+    Leave(memberName);
     return GetGroupInfo(leaderName);
 }
 
-// always returns true;
 GroupInfo GroupContainer::GroupDisband(const std::string& memberName)
 {
-    GroupInfo MemberInfo;
-    MemberInfo= GetGroupInfo(memberName);
-    const bool wasLeader = MemberInfo.leaderName == memberName;
-    if (MemberInfo.memberCount == 1) {
-        // Invitations from this now-defunct solo group must not follow its
-        // former leader into a different group.
-        MyInvites.erase(std::remove_if(MyInvites.begin(), MyInvites.end(),
-            [&](const GroupInviteData& invite) {
-                return invite.leaderName == memberName;
-            }), MyInvites.end());
+    GroupInfo MemberInfo = GetGroupInfo(memberName);
+    if (FindRaid(MemberInfo.groupId)) {
+        MemberInfo.errorCode = DARAGROUPISNOTLEADER;
+        return MemberInfo;
     }
-    // Use remove-erase idiom to remove all matching members
-    MyGroups.erase(
-        std::remove_if(MyGroups.begin(), MyGroups.end(),
-            [&](const GroupMember& member)
-            {
-                return member.name == memberName;
-            }),
-        MyGroups.end()
-    );
-
-    if (wasLeader) AssignLeader(MemberInfo.groupId);
+    Leave(memberName);
     MemberInfo.errorCode= DARAGROUPSUCCESS;
     MemberInfo.groupId= "";
     MemberInfo.memberCount=0;
@@ -295,10 +280,8 @@ void GroupContainer::AliveMsg(const GroupMember &memberAlive)
     {
         if (member.name == memberAlive.name)
         {
-            member.zone = memberAlive.zone;
             member.health = memberAlive.health;
             member.storeTime = std::time(nullptr);
-            member.isOnline = true;
             break;
         }
     }
@@ -306,11 +289,20 @@ void GroupContainer::AliveMsg(const GroupMember &memberAlive)
 
 bool GroupContainer::SetMemberOnline(const std::string& memberName, bool online)
 {
+    auto character = characters.find(memberName);
+    if (character == characters.end()) return false;
+    character->second.connected = online;
     for (auto& member : MyGroups) {
         if (member.name == memberName) {
             const bool changed = member.isOnline != online;
             member.isOnline = online;
             if (online) member.storeTime = std::time(nullptr);
+            if (changed) {
+                auto& c = Identify(memberName);
+                if (!online && FindRaid(member.groupId)) c.deadline = RaidClock::now() + grace;
+                else c.deadline = {};
+                Changed(member.groupId, {}, false);
+            }
             return changed;
         }
     }
@@ -338,8 +330,7 @@ GroupInfo GroupContainer::GetCurrentGroupId(const std::string& memberName)
 
 std::string GroupContainer::GetNewGroupId()
 {
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    static std::random_device gen;
     std::uniform_int_distribution<> dis(0, 15);
     std::uniform_int_distribution<> dis2(8, 11); // For UUID variant
 
@@ -742,7 +733,7 @@ bool GroupContainer::CheckHasInvited(std::string leaderName, std::string memberN
 {
     for (const GroupInviteData& invite : MyInvites)
     {
-        if (strcasecmp(invite.leaderName.c_str(), leaderName.c_str()) == 0 && strcasecmp(invite.memberName.c_str(), memberName.c_str())==0)
+        if (invite.leaderName == leaderName && invite.memberName == memberName)
         {
             return true;
         }

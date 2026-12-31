@@ -59,6 +59,22 @@ std::string ChatCmdTypeToString(EChatCmdType type) {
         case EChatCmdType::AdminChannels: return "AdminChannels";
         case EChatCmdType::AdminInfo: return "AdminInfo";
         case EChatCmdType::AdminError: return "AdminError";
+        case EChatCmdType::RosterSync: return "RosterSync";
+        case EChatCmdType::RosterInfo: return "RosterInfo";
+        case EChatCmdType::RosterError: return "RosterError";
+        case EChatCmdType::RaidCreate: return "RaidCreate";
+        case EChatCmdType::RaidInvite: return "RaidInvite";
+        case EChatCmdType::RaidInviteGroup: return "RaidInviteGroup";
+        case EChatCmdType::RaidAccept: return "RaidAccept";
+        case EChatCmdType::RaidDecline: return "RaidDecline";
+        case EChatCmdType::RaidMove: return "RaidMove";
+        case EChatCmdType::RaidKick: return "RaidKick";
+        case EChatCmdType::RaidPromote: return "RaidPromote";
+        case EChatCmdType::RaidDetachGroup: return "RaidDetachGroup";
+        case EChatCmdType::RaidLeave: return "RaidLeave";
+        case EChatCmdType::RaidDisband: return "RaidDisband";
+        case EChatCmdType::RaidConvert: return "RaidConvert";
+        case EChatCmdType::RaidWarning: return "RaidWarning";
         case EChatCmdType::None: return "None";
     }
     return "None";
@@ -87,6 +103,22 @@ EChatCmdType ChatCmdTypeFromString(const std::string& str) {
     if (str == "AdminChannels") return EChatCmdType::AdminChannels;
     if (str == "AdminInfo") return EChatCmdType::AdminInfo;
     if (str == "AdminError") return EChatCmdType::AdminError;
+    if (str == "RosterSync") return EChatCmdType::RosterSync;
+    if (str == "RosterInfo") return EChatCmdType::RosterInfo;
+    if (str == "RosterError") return EChatCmdType::RosterError;
+    if (str == "RaidCreate") return EChatCmdType::RaidCreate;
+    if (str == "RaidInvite") return EChatCmdType::RaidInvite;
+    if (str == "RaidInviteGroup") return EChatCmdType::RaidInviteGroup;
+    if (str == "RaidAccept") return EChatCmdType::RaidAccept;
+    if (str == "RaidDecline") return EChatCmdType::RaidDecline;
+    if (str == "RaidMove") return EChatCmdType::RaidMove;
+    if (str == "RaidKick") return EChatCmdType::RaidKick;
+    if (str == "RaidPromote") return EChatCmdType::RaidPromote;
+    if (str == "RaidDetachGroup") return EChatCmdType::RaidDetachGroup;
+    if (str == "RaidLeave") return EChatCmdType::RaidLeave;
+    if (str == "RaidDisband") return EChatCmdType::RaidDisband;
+    if (str == "RaidConvert") return EChatCmdType::RaidConvert;
+    if (str == "RaidWarning") return EChatCmdType::RaidWarning;
     if (str == "None") return EChatCmdType::None;
     return EChatCmdType::None;
 }

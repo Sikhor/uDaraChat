@@ -64,6 +64,7 @@ class Controller:
         token = self.generate(self.secret, name, self.args.days)
         env = dict(os.environ)
         # Never pass the signing secret to child bots.
+        env.pop('DARA_ROSTER_TOKEN', None)
         env.pop('DARA_CHAT_JWT_SECRET', None)
         env.pop('DARA_CHAT_JWT_SECRET_FILE', None)
         env['DARA_CHAT_JWT_TOKEN'] = token
@@ -344,7 +345,9 @@ HELP = '''Commands:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--unreal-character', required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--unreal-character')
+    mode.add_argument('--raid-local', action='store_true', help='run isolated authenticated v2 acceptance tests')
     parser.add_argument('--prefix', default='TestBot')
     parser.add_argument('--days', type=int, default=1)
     parser.add_argument('--delay', type=float, default=1.0)
@@ -355,6 +358,10 @@ def main():
                         default=Path(os.environ.get('DARA_CHAT_JWT_SECRET_FILE', ROOT.parent / 'secrets/DARA_CHAT_JWT_SECRET')))
     parser.add_argument('--log-dir', type=Path, default=ROOT / 'log' / time.strftime('group-test-%Y%m%d-%H%M%S'))
     args = parser.parse_args()
+    if args.raid_local:
+        from raid_scenario import run
+        run()
+        return 0
     if (args.days <= 0 or not 0 <= args.delay < 300 or not 0 < args.startup_timeout < 600 or
             not args.prefix or any(not (c.isalnum() or c == '_') for c in args.prefix) or
             not args.unreal_character or any(c.isspace() or c in ':;\0' for c in args.unreal_character)):

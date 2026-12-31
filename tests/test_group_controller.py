@@ -22,6 +22,7 @@ class ControllerTests(unittest.TestCase):
         bot.write_text('''#!/usr/bin/env python3
 import os,sys,json
 print(json.dumps({'secret_present':'DARA_CHAT_JWT_SECRET' in os.environ,
+                  'roster_token_present':'DARA_ROSTER_TOKEN' in os.environ,
                   'secret_file_present':'DARA_CHAT_JWT_SECRET_FILE' in os.environ,
                   'token':os.environ['DARA_CHAT_JWT_TOKEN']}),flush=True)
 print('CONTROL READY',flush=True)
@@ -42,6 +43,7 @@ for line in sys.stdin:
 
     def test_token_isolation_and_command_forwarding(self):
         with patch.dict(os.environ, {'DARA_CHAT_JWT_SECRET': 'signing-secret',
+                                    'DARA_ROSTER_TOKEN': 'service-only',
                                     'DARA_CHAT_JWT_SECRET_FILE': '/private/path'}):
             self.controller.start('TestBot01')
         self.controller.execute('invite TestBot01 UnrealHero')
@@ -49,6 +51,7 @@ for line in sys.stdin:
         self.controller.close()
         content = (self.args.log_dir / 'TestBot01.log').read_text()
         self.assertIn('"secret_present": false', content)
+        self.assertIn('"roster_token_present": false', content)
         self.assertIn('"secret_file_present": false', content)
         self.assertNotIn('private-token-TestBot01', content)
         self.assertIn('COMMAND world Hey World! Adventure boots on, ready for a party!', content)

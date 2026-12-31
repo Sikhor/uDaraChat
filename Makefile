@@ -17,8 +17,8 @@ LIBS = -lz -lssl -lcrypto
 CXXCLIENTFLAGS= -O0 -g -std=c++17 -I. 
 CLIENTLIBS = -pthread
 
-uDaraChatServer: uDaraChatServer.cpp JwtAuth.h GuildChat.h AdminQueries.h ChatLibrary.h GroupContainer.h ChatLibrary.o GroupContainer.o
-	g++  $(CXXFLAGS) uDaraChatServer.cpp  ChatLibrary.o GroupContainer.o uWebSockets/uSockets/*.o $(LIBS) -o uDaraChatServer
+uDaraChatServer: uDaraChatServer.cpp RosterProtocol.h JwtAuth.h GuildChat.h AdminQueries.h ChatLibrary.h GroupContainer.h ChatLibrary.o GroupContainer.o Raid.o
+	g++  $(CXXFLAGS) uDaraChatServer.cpp  ChatLibrary.o GroupContainer.o Raid.o uWebSockets/uSockets/*.o $(LIBS) -o uDaraChatServer
 
 uDaraChatBot: uDaraChatBot.cpp BotWebsocket.h ChatLibrary.o Chatter.o
 	g++  $(CXXCLIENTFLAGS) uDaraChatBot.cpp  ChatLibrary.o Chatter.o $(LIBS) $(CLIENTLIBS) -o uDaraChatBot
@@ -28,7 +28,7 @@ uDaraChatBot: uDaraChatBot.cpp BotWebsocket.h ChatLibrary.o Chatter.o
 ChatLibrary.o: ChatLibrary.cpp ChatLibrary.h
 	g++  $(CXXFLAGS) -c ChatLibrary.cpp
 
-GroupContainer.o: GroupContainer.cpp GroupContainer.h
+GroupContainer.o: GroupContainer.cpp GroupContainer.h ChatLibrary.h
 	g++  $(CXXFLAGS) -c GroupContainer.cpp
 
 Chatter.o: Chatter.cpp Chatter.h ChatLibrary.h
@@ -75,7 +75,8 @@ CheckServer:
 	fi
 
 .PHONY: test
-test: build/JwtAuthTest build/ChatLibraryTest build/GroupInvitationTest build/AdminQueriesTest
+test: build/RaidTest build/JwtAuthTest build/ChatLibraryTest build/GroupInvitationTest build/AdminQueriesTest
+	./build/RaidTest
 	./build/JwtAuthTest
 	./build/ChatLibraryTest
 	./build/GroupInvitationTest
@@ -102,10 +103,22 @@ build/ChatLibraryTest: tests/ChatLibraryTest.cpp ChatLibrary.cpp ChatLibrary.h
 	mkdir -p build
 	$(CXX) $(CXXCLIENTFLAGS) tests/ChatLibraryTest.cpp ChatLibrary.cpp -o $@
 
-build/GroupInvitationTest: tests/GroupInvitationTest.cpp GroupContainer.cpp GroupContainer.h ChatLibrary.h
+build/GroupInvitationTest: tests/GroupInvitationTest.cpp GroupContainer.cpp Raid.cpp GroupContainer.h ChatLibrary.h
 	mkdir -p build
-	$(CXX) $(CXXCLIENTFLAGS) tests/GroupInvitationTest.cpp GroupContainer.cpp -o $@
+	$(CXX) $(CXXFLAGS) tests/GroupInvitationTest.cpp GroupContainer.cpp Raid.cpp -o $@
 
-build/AdminQueriesTest: tests/AdminQueriesTest.cpp AdminQueries.h ChatLibrary.cpp ChatLibrary.h GroupContainer.cpp GroupContainer.h
+build/AdminQueriesTest: tests/AdminQueriesTest.cpp AdminQueries.h ChatLibrary.cpp ChatLibrary.h GroupContainer.cpp Raid.cpp GroupContainer.h
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) tests/AdminQueriesTest.cpp ChatLibrary.cpp GroupContainer.cpp -o $@
+	$(CXX) $(CXXFLAGS) tests/AdminQueriesTest.cpp ChatLibrary.cpp GroupContainer.cpp Raid.cpp -o $@
+
+
+Raid.o: Raid.cpp GroupContainer.h ChatLibrary.h
+	$(CXX) $(CXXFLAGS) -c Raid.cpp
+
+build/RaidTest: tests/RaidTest.cpp RosterProtocol.h GroupContainer.cpp Raid.cpp GroupContainer.h ChatLibrary.h
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) tests/RaidTest.cpp GroupContainer.cpp Raid.cpp -o $@
+
+.PHONY: test-raid-local
+test-raid-local: uDaraChatServer
+	python3 tools/group_test_controller.py --raid-local

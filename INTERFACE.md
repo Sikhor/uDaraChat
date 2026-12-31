@@ -71,7 +71,7 @@ group_<uuid>                   # if already a group member
 
 A new authentication using the exact same character name closes the old connection
 with code `1000` and reason `Reconnected`.
-Groups survive disconnections; the member is marked offline. On reconnection,
+Ordinary groups survive disconnections; the member is marked offline. On reconnection,
 the client subscribes to its group again. Groups and invitations exist only in
 memory and are lost when the server restarts.
 
@@ -140,16 +140,15 @@ unsubscribe:Trade
 
 A custom channel name must contain at least one character and may contain only
 `A–Z`, `a–z`, `0–9`, and `_`. Names are case-sensitive.
-For `subscribe:`, `World` and the prefixes `tell_`, `group_`, and `zone_` are
+For `subscribe:`, `World` and the prefixes `tell_`, `group_`, `raid_`, `guild_` and `zone_` are
 reserved and rejected; these topics are managed automatically.
 `subscribe:Dungeon` would subscribe to a custom channel, **not** the zone chat
 `zone_Dungeon`. Each connection has 32 managed topic slots, including those used
-by automatic topics. There are no subscription acknowledgement messages.
+by automatic topics other than group and raid subscriptions, which are managed separately. There are no subscription acknowledgement messages.
 
-For `Channel`, the current server does not check whether the sender subscribes
-to the destination or whether it is a reserved topic. `unsubscribe:` can also
-remove automatic topics. Clients should use reserved topics only through their
-intended chat types and retain automatically managed subscriptions.
+The server rejects protected prefixes in `Channel`, `publish:` and `unsubscribe:`.
+Channel senders need no subscription to public channels. Raw publish also rejects
+topics matching protocol commands to prevent forged notifications.
 
 There is no dedicated command for changing zones. To change zones, authenticate
 a new WebSocket connection with the new zone. Sending `connect:` again on the
@@ -315,7 +314,7 @@ definition of string encoding and byte order.
 
 ## 6. Error behavior and additional commands
 
-Invalid authentication, missing invitations, full groups, and other rejected
+For legacy commands, invalid authentication, missing invitations, full groups, and other rejected
 actions normally produce **no structured error response**. Internal negative
 `GroupContainer` error codes are not sent as separate responses to clients.
 Clients must therefore not interpret the absence of a response as success.
@@ -324,15 +323,13 @@ A successful join can be detected through the subsequent `GroupInfo` message.
 | Feature | Current status |
 | --- | --- |
 | `GroupKick` / `GroupKickInfo` | Present in the library/container, but no WebSocket handler in the server |
-| `Raid` | Type defined, but no implemented raid routing or management |
+| `Raid` | See v2 roster protocol below |
 | `GroupJoinInfo` | No join event sent; `GroupInfo` is used instead |
 | `schedule:` | Immediately ignored by the server |
 | `Tell` whose text begins with `DEBUG` | Writes diagnostics to the server log; not delivered |
 | `publish:<topic>:<content>` | Legacy path: publishes `<topic>:<content>` as a raw payload without a regular chat envelope |
 
-The legacy `publish:` path is accessible to authenticated clients and does not
-validate the destination topic. New clients should use the documented chat types.
-Regular channel routing also does not enforce access permissions for private topics.
+Use regular chat commands for new clients. Private topics are server-managed.
 
 The server configures a maximum frame size of 16 MiB and 16 MiB of backpressure,
 disables compression, and uses a 60-second idle timeout with automatic WebSocket
@@ -404,3 +401,88 @@ The server derives the guild and sender from the verified connection. See the
 [Guild chat integration guide](docs/GUILD_CHAT.md) for game token generation and
 Unreal client changes, including the limitations of membership changes on existing
 connections.
+
+## V2 rosters and raids
+
+Send `RosterSync` after the existing JWT login on each socket. The authenticated,
+case-sensitive `characterName` selects the player. The server replaces the
+envelope sender and ignores login group IDs. Character IDs are opaque UUIDs
+assigned per canonical name for the process lifetime, independent of JWT `sub`.
+A restart clears IDs, membership, invitations and revision history.
+
+```text
+RosterSync:Alice::{"Version":2}
+RosterInfo:GroupAdmin::{"Groups":[],"LeaderId":"","Mode":"Solo","RaidId":"","Revision":11,"Version":2}
+RaidCreate:Alice::{"Version":2,"Revision":11}
+RosterInfo:GroupAdmin::{"Groups":[{"GroupId":"group_example","Index":0,"LeaderId":"p1","Members":[{"Assistant":false,"CharacterId":"p1","Name":"Alice","Online":true,"Slot":0,"Type":"Player","Zone":"Forest"}]}],"LeaderId":"p1","Mode":"Raid","RaidId":"raid_example","Revision":12,"Version":2}
+RaidInvite:Alice:Bob:{"Version":2,"Revision":12}
+RaidInvite:Alice:Bob:{"InvitationId":"invite_example"}
+RaidAccept:Bob::{"Version":2,"Revision":10,"InvitationId":"invite_example"}
+RaidMove:Alice::{"Version":2,"Revision":13,"CharacterId":"p2","Index":1,"Slot":0}
+RosterError:GroupAdmin::Stale revision
+```
+
+Examples abbreviate IDs. Every management request uses compact JSON with
+integer `Version` 2 and the sender's latest integer `Revision` (1 through
+9007199254740991). Only sync omits the revision. The recipient is empty
+except on invites. Use exact canonical names and trimmed, colon-free string
+fields of at most 128 characters. An unknown or incompatible zone is empty.
+Requests are limited to 4096 bytes. Snapshots fit in 32768 bytes.
+
+| Command | Additional fields and behavior |
+| --- | --- |
+| RaidCreate | Start solo or convert as group leader, preserving the existing group ID, leader and slots |
+| RaidInvite, RaidInviteGroup | Recipient is the individual or ordinary group leader. The target receives the same command with only a string InvitationId |
+| RaidAccept, RaidDecline | InvitationId. Tickets last 30 seconds, are single-use and bind both parties, kind, raid and invited membership |
+| RaidMove | CharacterId, Index 0–3, Slot 0–5. Occupied destinations swap |
+| RaidPromote | CharacterId and Role of GroupLeader, Assistant, Member or RaidLeader |
+| RaidKick | CharacterId |
+| RaidDetachGroup | Index. Keep that subgroup as an ordinary group |
+| RaidLeave | Leave individually |
+| RaidDisband | Preserve all raid subgroups as ordinary groups. In ordinary Group mode the leader dissolves the group |
+| RaidConvert | Return a raid with one occupied subgroup to Group mode |
+
+A raid has four stable positions of six slots each. Offline players occupy
+slots. General invitations fill the first available position. Whole groups
+require an empty subgroup. A subgroup leader can invite individuals only to
+their own subgroup. Assistants can invite, move, promote subgroup leaders,
+remove ordinary members and issue warnings. They cannot move the raid leader
+or another assistant on either side of a swap. The raid leader also controls
+assistants, succession, detachment, conversion and disband. Ordinary leaders
+can use RaidPromote with GroupLeader and RaidKick in Group mode.
+
+Each change sends a complete `RosterInfo` to affected v2 sockets, including
+departed players. Use the first snapshot on each connection as the baseline.
+Apply only increasing revisions thereafter. A stale request returns a private
+`RosterError` and the current snapshot, which can repeat an already delivered
+revision. Group mode has one group at Index 0, empty top-level IDs and no
+assistants. Only occupied groups are included. A group has one leader.
+The only emitted member type is Player. SimulationCompanion is reserved.
+
+Ordinary groups retain v1 invitations and GroupInfo. Everyone must have
+opted into v2 before a group can join or create a raid. Legacy group commands
+cannot alter raid membership. A reconnecting raid player must sync before
+receiving raid traffic. The server retains disconnected slots for
+`DARA_RAID_GRACE_SECONDS` (default 120, range 1–86400), checking expiry once
+per second. When the raid leader leaves or expires, the first online member
+by subgroup index and membership order succeeds, falling back to offline members.
+Vacant subgroup leadership goes to the lowest occupied slot in a raid.
+
+`Group:Alice::Ready?` and binary updates stay within the subgroup.
+`Raid:Alice::Ready?` and `RaidWarning:Alice::Pull in five` use the raid
+topic, including one echo. Text AliveInfo goes to the entire raid once.
+Health changes do not advance revisions. The existing binary format is unchanged.
+
+## Private membership lookup
+
+Use HTTPS POST `/v2/rosters` on the separate loopback listener with
+`Authorization: Bearer <DARA_ROSTER_TOKEN>`. Send JSON
+`{"Names":["Alice","Bob"]}`. HTTP 200 returns an array of complete v2 objects
+in first-match order. Each group or raid appears once. Solo and unknown
+characters are omitted. An empty result is `[]`. The service reads the
+whole batch on the chat owner loop and sets `Cache-Control: no-store`.
+
+Missing credentials return 401, incorrect credentials 403 and invalid JSON or
+schema 400. Requests allow up to 2048 names and 64 KiB. Excess bytes or a
+response exceeding 4 MiB return 413 without partial data. See the
+[staging guide](docs/RAID_STAGING.md) for private network and TLS setup.

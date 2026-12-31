@@ -155,3 +155,15 @@ query the server or assume that sending an invitation succeeded.
 Bots send a distinct greeting into group chat when their own server roster update
 confirms membership. Repeated roster updates do not repeat the greeting; leaving
 and joining again allows another greeting. This applies to all controller scenarios.
+
+## Local v2 raid acceptance
+
+Run `make test-raid-local` or build the server and run
+`python3 tools/group_test_controller.py --raid-local`. This isolated mode
+requires OpenSSL and Python `websocket-client`. It generates temporary keys,
+uses certificate verification and two ephemeral loopback ports, and terminates
+the child server at exit. No deployed service, Unreal character or existing
+secret is used. It exercises authenticated legacy and v2 clients, two raids,
+25-player contention, topic isolation, cross-zone reconnects, succession,
+mixed versions and HTTPS parity. Run without Python optimization so assertions
+are active.
