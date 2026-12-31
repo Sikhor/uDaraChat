@@ -165,5 +165,7 @@ uses certificate verification and two ephemeral loopback ports, and terminates
 the child server at exit. No deployed service, Unreal character or existing
 secret is used. It exercises authenticated legacy and v2 clients, two raids,
 25-player contention, topic isolation, cross-zone reconnects, succession,
-mixed versions and HTTPS parity. Run without Python optimization so assertions
+mixed versions and HTTPS parity. A temporary copy of the server reads an
+isolated sibling secrets directory. The scenario checks disabled configurations,
+JWT reuse and renewal, expiry, malformed tokens and role enforcement. Run without Python optimization so assertions
 are active.

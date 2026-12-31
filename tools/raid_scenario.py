@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import http.client
 import json
-import os
+import shutil
 from pathlib import Path
 import secrets
 import socket
@@ -25,7 +25,11 @@ def jwt(name, secret):
     now = int(time.time())
     claims = dict(characterName=name, iat=now, exp=now+120, iss='dara-game-server',
                   aud='dara-chat', sub='0', guildId='g1' if name in ('P0', 'P1') else 'g2')
-    payload = encoded(b'{"alg":"HS256","typ":"JWT"}') + b'.' + encoded(json.dumps(claims).encode())
+    return sign(claims, secret)
+
+
+def sign(claims, secret, algorithm='HS256', suffix=b''):
+    payload = encoded(json.dumps(dict(alg=algorithm, typ='JWT')).encode()) + b'.' + encoded(json.dumps(claims).encode() + suffix)
     return (payload + b'.' + encoded(hmac.new(secret.encode(), payload, hashlib.sha256).digest())).decode()
 
 
@@ -87,7 +91,7 @@ class Scenario:
     def query(self, names, auth=True, status=200, raw=None):
         headers = {'Content-Type': 'application/json'}
         if auth:
-            headers['Authorization'] = 'Bearer ' + (self.token if auth is True else 'bad')
+            headers['Authorization'] = 'Bearer ' + (self.token if auth is True else auth)
         conn = http.client.HTTPSConnection('127.0.0.1', self.private, context=self.ctx, timeout=4)
         try:
             conn.request('POST', '/v2/rosters', raw if raw is not None else json.dumps({'Names': names}), headers)
@@ -98,9 +102,35 @@ class Scenario:
         finally:
             conn.close()
 
+    def authenticate(self):
+        now = int(time.time())
+        claims = dict(iss='dara-server-auth', aud='dara-chat-roster', sub='zone-1234',
+                      tokenType='game_server', roles=['roster_game_server'], iat=now, exp=now+300)
+        self.token = sign(claims, self.roster_key)
+        reused = sign(dict(claims, iat=now-270, exp=now+30), self.roster_key)
+        for token in (reused, reused, self.token, self.token):
+            assert self.query([], token) == []
+        for token in (False, self.legacy, 'bad', 'a.b.c', self.token + '=', self.token[:-1],
+                      self.token + '.x', sign(claims, self.roster_key, suffix=b'junk'),
+                      jwt('P0', self.secret), sign(claims, self.secret),
+                      sign(claims, self.roster_key, 'HS512'), sign(claims, self.roster_key, 'none')):
+            self.query([], token, 401)
+        for field in claims:
+            partial = claims.copy()
+            del partial[field]
+            self.query([], sign(partial, self.roster_key), 403 if field == 'roles' else 401)
+        for changes in (dict(iss='dara-game-server'), dict(aud='dara-chat'), dict(aud='inventory'),
+                        dict(aud='QuestX'), dict(tokenType='admin'), dict(sub='  '), dict(sub=1),
+                        dict(iat=now-300, exp=now), dict(iat=now+60), dict(iat=now+30, exp=now+10), dict(exp=now+301),
+                        dict(iat=now+10, exp=now+10), dict(exp=float(now+300)), dict(iat=str(now)),
+                        dict(roles='roster_game_server'), dict(roles=['roster_game_server', 1])):
+            self.query([], sign(dict(claims, **changes), self.roster_key), 401)
+        for roles in ([], ['chat_admin'], ['inventory'], ['QuestX']):
+            self.query([], sign(dict(claims, roles=roles), self.roster_key), 403)
+        print('Roster JWT reuse, renewal, expiry, signature, claims and roles passed')
+
     def exercise(self):
-        self.query([], False, 401)
-        self.query([], 'invalid', 403)
+        self.authenticate()
         for raw in ('', '{}', '{"Names":[1]}', '{"Names":[]}junk', '{"Names":["x:y"]}'):
             self.query([], status=400, raw=raw)
         self.query([], status=413, raw='x'*65537)
@@ -259,21 +289,48 @@ def run():
                 sock.bind(('127.0.0.1', 0))
             public, scenario.private = one.getsockname()[1], two.getsockname()[1]
         scenario.url = f'wss://127.0.0.1:{public}/'
-        scenario.secret, scenario.token = secrets.token_hex(32), secrets.token_hex(32)
-        env = dict(DARA_CHAT_JWT_SECRET=scenario.secret, DARA_ROSTER_TOKEN=scenario.token,
+        scenario.secret, scenario.legacy = secrets.token_hex(32), secrets.token_hex(32)
+        scenario.roster_key = 'é' + secrets.token_hex(14) + '  '  # 32 bytes including spaces
+        env = dict(DARA_CHAT_JWT_SECRET=scenario.secret, DARA_ROSTER_TOKEN=scenario.legacy,
                    DARA_CHAT_TLS_KEY=key, DARA_CHAT_TLS_CHAIN=scenario.cert, DARA_CHAT_BIND='127.0.0.1',
-                   DARA_RAID_GRACE_SECONDS="2", DARA_CHAT_PORT=str(public), DARA_ROSTER_PORT=str(scenario.private))
-        binary = Path(__file__).resolve().parents[1]/'uDaraChatServer'
-        with subprocess.Popen([binary], env=env, stdout=subprocess.DEVNULL) as proc:
-            try:
-                for _ in range(50):
-                    if proc.poll() is not None:
-                        raise RuntimeError(f'Server exited with status {proc.returncode}')
-                    try:
-                        scenario.query([])
-                        break
-                    except ConnectionRefusedError:
-                        time.sleep(.05)
-                scenario.exercise()
-            finally:
-                proc.terminate()
+                   DARA_RAID_GRACE_SECONDS="2", DARA_CHAT_PORT=str(public))
+        repo = Path(tmp)/'repo'
+        repo.mkdir()
+        binary = repo/'uDaraChatServer'
+        shutil.copy(Path(__file__).resolve().parents[1]/binary.name, binary)
+        path = Path(tmp)/'secrets'/'DARA_ROSTER_JWT_SECRET'
+        path.parent.mkdir()
+        valid = scenario.roster_key.encode() + b'\r\n'
+        port = str(scenario.private)
+        cases = [(None, port), (valid[:-3], port), (scenario.secret.encode(), port),
+                 (valid + b'\n', port), (b'\xff' + valid, port), (valid, 'invalid'), (valid, port)]
+        for data, configured_port in cases:
+            enabled = data == valid and configured_port == port
+            env['DARA_ROSTER_PORT'] = configured_port
+            if data is not None:
+                path.write_bytes(data)
+            with subprocess.Popen([binary], cwd=tmp, env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE) as proc:
+                try:
+                    for _ in range(50):
+                        if proc.poll() is not None:
+                            raise RuntimeError(f'Server exited with status {proc.returncode}')
+                        try:
+                            with socket.create_connection(('127.0.0.1', public), timeout=1):
+                                break
+                        except ConnectionRefusedError:
+                            time.sleep(.05)
+                    if enabled:
+                        scenario.exercise()
+                    else:
+                        Player(scenario, 'Probe').ws.close()
+                        with socket.socket() as probe:
+                            assert probe.connect_ex(('127.0.0.1', scenario.private)) != 0
+                finally:
+                    proc.terminate()
+                    diagnostics = proc.communicate(timeout=5)[1]
+                for value in (scenario.secret, scenario.roster_key, scenario.legacy):
+                    assert value.encode() not in diagnostics
+                if not enabled:
+                    assert b'Private roster listener disabled' in diagnostics
+        print('Disabled roster configuration with working WebSocket login passed')

@@ -476,13 +476,22 @@ Health changes do not advance revisions. The existing binary format is unchanged
 ## Private membership lookup
 
 Use HTTPS POST `/v2/rosters` on the separate loopback listener with
-`Authorization: Bearer <DARA_ROSTER_TOKEN>`. Send JSON
+`Authorization: Bearer <JWT>`. Send JSON
 `{"Names":["Alice","Bob"]}`. HTTP 200 returns an array of complete v2 objects
 in first-match order. Each group or raid appears once. Solo and unknown
 characters are omitted. An empty result is `[]`. The service reads the
 whole batch on the chat owner loop and sets `Cache-Control: no-store`.
 
-Missing credentials return 401, incorrect credentials 403 and invalid JSON or
-schema 400. Requests allow up to 2048 names and 64 KiB. Excess bytes or a
+Sign with HS256 using the dedicated roster key. Require `iss=dara-server-auth`,
+`aud=dara-chat-roster`, a nonblank server `sub` (host-processID),
+`tokenType=game_server` and a string array `roles` containing
+`roster_game_server`. Both `iat` and `exp` are integer UTC Unix seconds.
+Require `0 < exp - iat <= 300`, issuance at most 30 seconds ahead and
+current time strictly before expiry. Unreal reuses a token for 270 seconds.
+Static credentials and tokens for other services are rejected.
+
+Missing, invalid or expired authentication returns 401. A verified identity
+with missing roles or without the required role receives 403. Malformed role
+claims return 401. Invalid JSON or request schema returns 400. Requests allow up to 2048 names and 64 KiB. Excess bytes or a
 response exceeding 4 MiB return 413 without partial data. See the
 [staging guide](docs/RAID_STAGING.md) for private network and TLS setup.

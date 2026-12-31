@@ -17,7 +17,7 @@ LIBS = -lz -lssl -lcrypto
 CXXCLIENTFLAGS= -O0 -g -std=c++17 -I. 
 CLIENTLIBS = -pthread
 
-uDaraChatServer: uDaraChatServer.cpp RosterProtocol.h JwtAuth.h GuildChat.h AdminQueries.h ChatLibrary.h GroupContainer.h ChatLibrary.o GroupContainer.o Raid.o
+uDaraChatServer: uDaraChatServer.cpp RosterProtocol.h RosterAuth.h JwtAuth.h GuildChat.h AdminQueries.h ChatLibrary.h GroupContainer.h ChatLibrary.o GroupContainer.o Raid.o
 	g++  $(CXXFLAGS) uDaraChatServer.cpp  ChatLibrary.o GroupContainer.o Raid.o uWebSockets/uSockets/*.o $(LIBS) -o uDaraChatServer
 
 uDaraChatBot: uDaraChatBot.cpp BotWebsocket.h ChatLibrary.o Chatter.o

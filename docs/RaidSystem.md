@@ -138,7 +138,7 @@ top-level RaidId and LeaderId. Solo has no groups. No assistants outside raids.
 ### Prompt 3. Add a private server membership endpoint
 
 > Add an authenticated, read-only HTTPS POST endpoint /v2/rosters with a
-> dedicated, separately provisioned DARA_ROSTER_TOKEN bearer credential.
+> short-lived HS256 roster JWT as specified in INTERFACE.md.
 > Restrict network access to trusted game servers and require TLS validation.
 > Never distribute the token in clients, logs or builds. Do not reuse the JWT
 > secret, bot tokens or admin credentials. Keep this route separate from the
@@ -147,15 +147,15 @@ top-level RaidId and LeaderId. Solo has no groups. No assistants outside raids.
 > return HTTP 200 and a top-level JSON array of unique full v2 snapshots.
 > Include each relevant group or raid exactly once even when several requested
 > names belong to it. Omit solo and missing names. Return [] when empty.
-> Never duplicate a member across snapshots. Return 401/403 on missing or bad
-> credentials and 400 for malformed requests. Avoid redirects and caching.
+> Never duplicate a member across snapshots. Return 401 for invalid authentication,
+> 403 for insufficient role and 400 for malformed requests. Avoid redirects and caching.
 > Cap request sizes, bound response size to 4 MiB and fail explicitly rather
 > than truncating. Add endpoint tests including empty results, mixed groups,
 > concurrent transfers and authorization failures.
 
 On a trusted dedicated or developer-run listen server only, provision
-DARA_ROSTER_URL with the full HTTPS endpoint URL and DARA_ROSTER_TOKEN with
-the separate server credential before launch. The Unreal world makes one
+DARA_ROSTER_URL with the full HTTPS endpoint URL and configure the dedicated
+roster JWT signer as described in RAID_STAGING.md. The Unreal world makes one
 batch request every two seconds with a three-second timeout. No credentials
 are required for the display. Public player-hosted listen servers must never
 receive service credentials. Failed requests clear the cache.

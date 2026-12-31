@@ -65,6 +65,7 @@ class Controller:
         env = dict(os.environ)
         # Never pass the signing secret to child bots.
         env.pop('DARA_ROSTER_TOKEN', None)
+        env.pop('DARA_ROSTER_JWT_SECRET', None)
         env.pop('DARA_CHAT_JWT_SECRET', None)
         env.pop('DARA_CHAT_JWT_SECRET_FILE', None)
         env['DARA_CHAT_JWT_TOKEN'] = token

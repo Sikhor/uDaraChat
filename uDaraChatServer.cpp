@@ -6,6 +6,7 @@
 
 
 #include "JwtAuth.h"
+#include "RosterAuth.h"
 #include <cstdlib>
 #include <cstdio>
 #include <cerrno>
@@ -411,24 +412,25 @@ const char* Setting(const char* key, const char* fallback) {
     return value && *value ? value : fallback;
 }
 
-int SettingNumber(const char* key, const char* fallback, int maximum) {
+int SettingNumber(const char* key, const char* fallback, int maximum, bool required = true) {
     const char* value = Setting(key, fallback);
     char* end = nullptr;
     long n = std::strtol(value, &end, 10);
     if (*end || n < 1 || n > maximum) {
         std::cerr << "Invalid " << key << std::endl;
-        std::exit(1);
+        if (required) std::exit(1);
+        return 0;
     }
     return int(n);
 }
 
-bool ListenPrivate(uWS::SSLApp& service, const std::string& token, int port) {
+bool ListenPrivate(uWS::SSLApp& service, const std::string& key, int port) {
     if (service.constructorFailed()) return false;
     bool bound = false;
-    service.post("/v2/rosters", [expected = "Bearer " + token](auto* res, auto* req) {
-        auto auth = req->getHeader("authorization");
-        if (auth.size() != expected.size() || CRYPTO_memcmp(auth.data(), expected.data(), auth.size())) {
-            res->writeStatus(auth.empty() ? "401 Unauthorized" : "403 Forbidden")
+    service.post("/v2/rosters", [key](auto* res, auto* req) {
+        auto auth = dara::VerifyRoster(req->getHeader("authorization"), key);
+        if (auth != dara::RosterAuth::Allowed) {
+            res->writeStatus(auth == dara::RosterAuth::Forbidden ? "403 Forbidden" : "401 Unauthorized")
                 ->writeHeader("Cache-Control", "no-store")->end("", true);
             return;
         }
@@ -513,13 +515,17 @@ int main() {
     }
     groupContainer->grace = std::chrono::seconds(SettingNumber("DARA_RAID_GRACE_SECONDS", "120", 86400));
     std::unique_ptr<uWS::SSLApp> service;
-    const std::string token = Setting("DARA_ROSTER_TOKEN", "");
-    if (!token.empty()) {
+    const auto rosterKey = dara::LoadRosterKey(jwtSecret);
+    if (rosterKey.empty()) {
+        std::cerr << "Private roster listener disabled: DARA_ROSTER_JWT_SECRET file missing, unreadable, "
+                     "invalid or shared with chat" << std::endl;
+    } else {
         service = std::make_unique<uWS::SSLApp>(uWS::SocketContextOptions{
             .key_file_name = tlsKey, .cert_file_name = tlsChain});
-        if (token == jwtSecret || !ListenPrivate(*service, token, SettingNumber("DARA_ROSTER_PORT", "9021", 65535))) {
-            std::cerr << "Invalid service credential or private listener unavailable" << std::endl;
-            return 1;
+        int rosterPort = SettingNumber("DARA_ROSTER_PORT", "9021", 65535, false);
+        if (!rosterPort || !ListenPrivate(*service, rosterKey, rosterPort)) {
+            std::cerr << "Private roster listener disabled: invalid port, TLS or bind failure" << std::endl;
+            service.reset();
         }
     }
     auto timer = us_create_timer(reinterpret_cast<us_loop_t*>(app->getLoop()), 1, sizeof(uWS::SSLApp*));
